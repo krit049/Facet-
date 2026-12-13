@@ -9,6 +9,7 @@
 import Foundation
 import UIKit
 import Darwin
+import Compression
 
 enum IconThemeError: LocalizedError {
     case invalidInput(String)
@@ -688,6 +689,164 @@ final class IconThemeModel: ObservableObject {
         case .failure(let error):
             offerRespring = false
             alertMessage = L("Failed: ") + error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Jailbreak theme packages (.deb, Anemone / SnowBoard layout)
+
+
+/// Reads icons out of a jailbreak theme `.deb` without installing it:
+/// `ar` archive → `data.tar[.gz|.xz|.lzma]` → `*.theme/IconBundles/<bundleID>-large.png`.
+enum ThemePackage {
+    struct Icon {
+        let theme: String
+        let stem: String
+        let data: Data
+    }
+
+    enum PackageError: LocalizedError {
+        case notDeb
+        case noData
+        case unsupported(String)
+        case corrupt
+
+        var errorDescription: String? {
+            switch self {
+            case .notDeb: return L("This file is not a .deb package.")
+            case .noData: return L("The package has no data archive.")
+            case .unsupported(let c): return String(format: L("Unsupported package compression: %@"), c)
+            case .corrupt: return L("The package is damaged or incomplete.")
+            }
+        }
+    }
+
+    static func icons(fromDeb deb: Data) throws -> [Icon] {
+        let tar = try dataTar(fromDeb: deb)
+        var icons: [Icon] = []
+        try walkTar(tar) { path, body in
+            let parts = path.split(separator: "/").map(String.init)
+            guard parts.count >= 3 else { return }
+            let file = parts[parts.count - 1]
+            let folder = parts[parts.count - 2]
+            let theme = parts[parts.count - 3]
+            guard folder == "IconBundles", theme.hasSuffix(".theme"),
+                  file.lowercased().hasSuffix(".png") else { return }
+            let stem = String(file.dropLast(4))
+            icons.append(Icon(theme: String(theme.dropLast(6)), stem: stem, data: body))
+        }
+        return icons
+    }
+
+    // MARK: ar
+
+    private static func dataTar(fromDeb deb: Data) throws -> Data {
+        let bytes = [UInt8](deb)
+        let magic = Array("!<arch>\n".utf8)
+        guard bytes.count > 8, Array(bytes[0..<8]) == magic else { throw PackageError.notDeb }
+        var pos = 8
+        while pos + 60 <= bytes.count {
+            let name = String(decoding: bytes[pos..<pos + 16], as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let sizeText = String(decoding: bytes[pos + 48..<pos + 58], as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces)
+            guard let size = Int(sizeText), size >= 0 else { throw PackageError.corrupt }
+            let start = pos + 60
+            guard start + size <= bytes.count else { throw PackageError.corrupt }
+            if name.hasPrefix("data.tar") {
+                let body = Data(bytes[start..<start + size])
+                switch name {
+                case "data.tar": return body
+                case "data.tar.gz": return try gunzip(body)
+                case "data.tar.xz": return try decompress(body, algorithm: COMPRESSION_LZMA)
+                default: throw PackageError.unsupported(String(name.dropFirst("data.tar.".count)))
+                }
+            }
+            pos = start + size + (size % 2)
+        }
+        throw PackageError.noData
+    }
+
+    // MARK: gzip / Compression
+
+    private static func gunzip(_ gz: Data) throws -> Data {
+        let b = [UInt8](gz)
+        guard b.count > 18, b[0] == 0x1f, b[1] == 0x8b, b[2] == 8 else { throw PackageError.corrupt }
+        let flags = b[3]
+        var p = 10
+        if flags & 0x04 != 0 {                       // FEXTRA
+            guard p + 2 <= b.count else { throw PackageError.corrupt }
+            p += 2 + Int(b[p]) + Int(b[p + 1]) << 8
+        }
+        if flags & 0x08 != 0 { while p < b.count, b[p] != 0 { p += 1 }; p += 1 }   // FNAME
+        if flags & 0x10 != 0 { while p < b.count, b[p] != 0 { p += 1 }; p += 1 }   // FCOMMENT
+        if flags & 0x02 != 0 { p += 2 }                                            // FHCRC
+        guard p < b.count - 8 else { throw PackageError.corrupt }
+        // COMPRESSION_ZLIB is raw DEFLATE, which is exactly the gzip payload.
+        return try decompress(Data(b[p..<(b.count - 8)]), algorithm: COMPRESSION_ZLIB)
+    }
+
+    private static func decompress(_ input: Data, algorithm: compression_algorithm) throws -> Data {
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { stream.deallocate() }
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, algorithm) == COMPRESSION_STATUS_OK else {
+            throw PackageError.corrupt
+        }
+        defer { compression_stream_destroy(stream) }
+        let chunk = 1 << 20
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunk)
+        defer { buffer.deallocate() }
+        var output = Data()
+        try input.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { throw PackageError.corrupt }
+            stream.pointee.src_ptr = base
+            stream.pointee.src_size = raw.count
+            let flags = Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+            while true {
+                stream.pointee.dst_ptr = buffer
+                stream.pointee.dst_size = chunk
+                let status = compression_stream_process(stream, flags)
+                output.append(buffer, count: chunk - stream.pointee.dst_size)
+                if status == COMPRESSION_STATUS_END { return }
+                if status != COMPRESSION_STATUS_OK { throw PackageError.corrupt }
+            }
+        }
+        return output
+    }
+
+    // MARK: tar
+
+    private static func walkTar(_ tar: Data, _ visit: (String, Data) throws -> Void) throws {
+        let b = [UInt8](tar)
+        var pos = 0
+        var longName: String?
+        func field(_ start: Int, _ length: Int) -> String {
+            let slice = b[pos + start..<pos + start + length]
+            let end = slice.firstIndex(of: 0) ?? slice.endIndex
+            return String(decoding: b[slice.startIndex..<end], as: UTF8.self)
+        }
+        while pos + 512 <= b.count {
+            if b[pos..<pos + 512].allSatisfy({ $0 == 0 }) { break }
+            let sizeText = field(124, 12).trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
+            guard let size = Int(sizeText, radix: 8) else { throw PackageError.corrupt }
+            let type = b[pos + 156]
+            var name = field(0, 100)
+            let prefix = field(345, 155)
+            if field(257, 5) == "ustar", !prefix.isEmpty { name = prefix + "/" + name }
+            let start = pos + 512
+            guard start + size <= b.count else { throw PackageError.corrupt }
+            let body = Data(b[start..<start + size])
+            switch type {
+            case UInt8(ascii: "L"):
+                longName = String(decoding: body.prefix { $0 != 0 }, as: UTF8.self)
+            case UInt8(ascii: "0"), 0:
+                try visit(longName ?? name, body)
+                longName = nil
+            default:
+                longName = nil
+            }
+            pos = start + ((size + 511) / 512) * 512
         }
     }
 }

@@ -310,7 +310,6 @@
 "Applied %d icons, %d failed: %@" = "Applied %d icons, %d failed: %@";
 "Import Icon Pack from Files" = "Import Icon Pack from Files";
 "Choose Several Photos" = "Choose Several Photos";
-"Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one." = "Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one.";
 "Choose App" = "Choose App";
 "Icons (%d ready of %d)" = "Icons (%d ready of %d)";
 "Icons without an app are skipped. Swipe left to remove one." = "Icons without an app are skipped. Swipe left to remove one.";
@@ -318,3 +317,11 @@
 "No images were found in what you picked." = "No images were found in what you picked.";
 "Loaded %d images, %d matched to an app automatically." = "Loaded %d images, %d matched to an app automatically.";
 "Added %d photos. Tap “Choose App” under each one." = "Added %d photos. Tap “Choose App” under each one.";
+"Pick a jailbreak theme (.deb), a folder, or images named by Bundle ID (for example com.tencent.xin.png); icons are matched to your Home Screen apps automatically. Photos need an app assigned to each one." = "Pick a jailbreak theme (.deb), a folder, or images named by Bundle ID (for example com.tencent.xin.png); icons are matched to your Home Screen apps automatically. Photos need an app assigned to each one.";
+"Which theme in this package?" = "Which theme in this package?";
+"%@ (%d icons)" = "%@ (%d icons)";
+"Theme “%@”: %d of %d icons match apps on your Home Screen." = "Theme “%@”: %d of %d icons match apps on your Home Screen.";
+"This file is not a .deb package." = "This file is not a .deb package.";
+"The package has no data archive." = "The package has no data archive.";
+"Unsupported package compression: %@" = "Unsupported package compression: %@";
+"The package is damaged or incomplete." = "The package is damaged or incomplete.";

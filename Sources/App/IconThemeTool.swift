@@ -449,9 +449,12 @@ private struct IconThemeBatchSheet: View {
     @State private var loading = false
     @State private var rendering = false
     @State private var note: String?
+    @State private var packageThemes: [String: [ThemePackage.Icon]] = [:]
+    @State private var showThemeChoice = false
 
     private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "webp", "gif", "bmp", "tif", "tiff"]
     private static let iconSize = CGSize(width: 256, height: 256)
+    private static let debType = UTType(filenameExtension: "deb") ?? .data
 
     private var readyCount: Int { drafts.filter { !$0.bundleID.isEmpty }.count }
 
@@ -470,7 +473,7 @@ private struct IconThemeBatchSheet: View {
                         Label(L("Choose Several Photos"), systemImage: "photo.stack")
                     }
                 } footer: {
-                    Text(L("Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one."))
+                    Text(L("Pick a jailbreak theme (.deb), a folder, or images named by Bundle ID (for example com.tencent.xin.png); icons are matched to your Home Screen apps automatically. Photos need an app assigned to each one."))
                 }
 
                 if let note {
@@ -528,9 +531,20 @@ private struct IconThemeBatchSheet: View {
                 }
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.folder, .image],
+                          allowedContentTypes: [.folder, .image, Self.debType, .data],
                           allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result { importFiles(urls) }
+            }
+            .confirmationDialog(L("Which theme in this package?"), isPresented: $showThemeChoice,
+                                titleVisibility: .visible) {
+                ForEach(packageThemes.keys.sorted(), id: \.self) { name in
+                    Button(String(format: L("%@ (%d icons)"), name, packageThemes[name]?.count ?? 0)) {
+                        let icons = packageThemes[name] ?? []
+                        packageThemes = [:]
+                        addPackageIcons(icons)
+                    }
+                }
+                Button(L("Cancel"), role: .cancel) { packageThemes = [:] }
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
                           maxSelectionCount: nil, matching: .images)
@@ -549,49 +563,122 @@ private struct IconThemeBatchSheet: View {
 
     // MARK: Loading
 
+    private struct LoadedImage {
+        let name: String
+        let image: UIImage
+        /// Packs and folders only keep icons for apps on the Home Screen.
+        let strict: Bool
+    }
+
     private func importFiles(_ urls: [URL]) {
         loading = true
-        let apps = homeApps
         Task {
-            let loaded: [(String, UIImage)] = await Task.detached(priority: .userInitiated) {
-                var out: [(String, UIImage)] = []
+            let (images, packageIcons, errors) = await Task.detached(priority: .userInitiated) {
+                () -> ([LoadedImage], [ThemePackage.Icon], [String]) in
+                var images: [LoadedImage] = []
+                var packageIcons: [ThemePackage.Icon] = []
+                var errors: [String] = []
                 for url in urls {
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if url.pathExtension.lowercased() == "deb" {
+                        do {
+                            let data = try Data(contentsOf: url)
+                            packageIcons += try ThemePackage.icons(fromDeb: data)
+                        } catch {
+                            errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                        }
+                        continue
+                    }
+                    var isDir: ObjCBool = false
+                    _ = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
                     for file in Self.imageFiles(at: url) {
                         guard let data = try? Data(contentsOf: file),
                               let image = UIImage(data: data) else { continue }
-                        out.append((file.deletingPathExtension().lastPathComponent,
-                                    Skins.normalize(image, maxDimension: 512)))
+                        images.append(LoadedImage(name: file.deletingPathExtension().lastPathComponent,
+                                                  image: Skins.normalize(image, maxDimension: 512),
+                                                  strict: isDir.boolValue))
                     }
                 }
-                return out
+                return (images, packageIcons, errors)
             }.value
-            var matched = 0
-            var seenThisImport = Set<String>()
-            for (name, image) in loaded {
-                guard let match = Self.match(fileStem: name, apps: apps) else {
-                    drafts.append(BatchIconDraft(image: image, bundleID: "", title: name, sourceName: name))
-                    continue
-                }
-                let draft = BatchIconDraft(image: image, bundleID: match.bundleID,
-                                           title: match.title, sourceName: name)
-                if let i = drafts.firstIndex(where: { $0.bundleID == match.bundleID }) {
-                    // Same app twice in one pack (e.g. @2x and @3x): keep the larger image.
-                    // An icon from an earlier import is replaced by the new one.
-                    if !seenThisImport.contains(match.bundleID) || image.size.width > drafts[i].image.size.width {
-                        drafts[i] = draft
-                    }
-                } else {
-                    drafts.append(draft)
-                }
-                if seenThisImport.insert(match.bundleID).inserted { matched += 1 }
-            }
+
+            let added = merge(images)
             loading = false
-            note = loaded.isEmpty
-                ? L("No images were found in what you picked.")
-                : String(format: L("Loaded %d images, %d matched to an app automatically."), loaded.count, matched)
+            var lines: [String] = []
+            if !images.isEmpty {
+                lines.append(String(format: L("Loaded %d images, %d matched to an app automatically."),
+                                    images.count, added))
+            }
+            lines += errors
+            if packageIcons.isEmpty && images.isEmpty && errors.isEmpty {
+                lines.append(L("No images were found in what you picked."))
+            }
+            note = lines.joined(separator: "\n")
+
+            if !packageIcons.isEmpty {
+                let byTheme = Dictionary(grouping: packageIcons, by: \.theme)
+                if byTheme.count == 1 {
+                    addPackageIcons(packageIcons)
+                } else {
+                    packageThemes = byTheme
+                    showThemeChoice = true
+                }
+            }
         }
+    }
+
+    /// Decodes only the icons whose Bundle ID is on the Home Screen.
+    private func addPackageIcons(_ icons: [ThemePackage.Icon]) {
+        let apps = homeApps
+        let wanted = icons.filter { Self.match(fileStem: $0.stem, apps: apps, strict: true) != nil }
+        loading = true
+        Task {
+            let images: [LoadedImage] = await Task.detached(priority: .userInitiated) {
+                wanted.compactMap { (icon: ThemePackage.Icon) -> LoadedImage? in
+                    guard let image = UIImage(data: icon.data) else { return nil }
+                    return LoadedImage(name: icon.stem,
+                                       image: Skins.normalize(image, maxDimension: 512),
+                                       strict: true)
+                }
+            }.value
+            let added = merge(images)
+            loading = false
+            let theme = icons.first?.theme ?? ""
+            let line = String(format: L("Theme “%@”: %d of %d icons match apps on your Home Screen."),
+                              theme, added, icons.count)
+            note = [note, line].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+    }
+
+    /// Adds images as drafts; returns how many were matched to an app.
+    @discardableResult
+    private func merge(_ images: [LoadedImage]) -> Int {
+        let apps = homeApps
+        var matched = 0
+        var seenThisImport = Set<String>()
+        for item in images {
+            guard let match = Self.match(fileStem: item.name, apps: apps, strict: item.strict) else {
+                if !item.strict {
+                    drafts.append(BatchIconDraft(image: item.image, bundleID: "",
+                                                 title: item.name, sourceName: item.name))
+                }
+                continue
+            }
+            let draft = BatchIconDraft(image: item.image, bundleID: match.bundleID,
+                                       title: match.title, sourceName: item.name)
+            if let i = drafts.firstIndex(where: { $0.bundleID == match.bundleID }) {
+                // Same app twice in one import (e.g. @2x and @3x): keep the larger image.
+                // An icon from an earlier import is replaced by the new one.
+                if !seenThisImport.contains(match.bundleID) || item.image.size.width > drafts[i].image.size.width {
+                    drafts[i] = draft
+                }
+            } else {
+                drafts.append(draft)
+            }
+            if seenThisImport.insert(match.bundleID).inserted { matched += 1 }
+        }
+        return matched
     }
 
     private func importPhotos(_ items: [PhotosPickerItem]) {
@@ -663,7 +750,8 @@ private struct IconThemeBatchSheet: View {
         return files.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    private static func match(fileStem: String, apps: [HomeScreenApp]) -> (bundleID: String, title: String)? {
+    private static func match(fileStem: String, apps: [HomeScreenApp],
+                              strict: Bool = false) -> (bundleID: String, title: String)? {
         var stem = fileStem.trimmingCharacters(in: .whitespacesAndNewlines)
         for suffix in ["@3x", "@2x", "-large", "_large", "-Large", "_Large"] where stem.hasSuffix(suffix) {
             stem.removeLast(suffix.count)
@@ -671,6 +759,7 @@ private struct IconThemeBatchSheet: View {
         if let app = apps.first(where: { $0.bundleID.caseInsensitiveCompare(stem) == .orderedSame }) {
             return (app.bundleID, shortName(app.displayName))
         }
+        if strict { return nil }
         // Apps already in the App Library are not on the Home Screen list; accept any reverse-DNS name.
         let parts = stem.split(separator: ".")
         if parts.count >= 2, !stem.contains(" "), !stem.contains("/") {

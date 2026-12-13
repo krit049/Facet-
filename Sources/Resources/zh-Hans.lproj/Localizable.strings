@@ -310,7 +310,6 @@
 "Applied %d icons, %d failed: %@" = "已应用 %d 个图标，%d 个失败：%@";
 "Import Icon Pack from Files" = "从“文件”导入图标包";
 "Choose Several Photos" = "选择多张照片";
-"Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one." = "选择文件夹或多张以 Bundle ID 命名的图片（例如 com.tencent.xin.png），会自动匹配到对应应用。照片需要逐个指定应用。";
 "Choose App" = "选择应用";
 "Icons (%d ready of %d)" = "图标（%d / %d 已就绪）";
 "Icons without an app are skipped. Swipe left to remove one." = "未指定应用的图标会被跳过。左滑可移除。";
@@ -318,3 +317,11 @@
 "No images were found in what you picked." = "所选内容中没有找到图片。";
 "Loaded %d images, %d matched to an app automatically." = "已载入 %d 张图片，其中 %d 张已自动匹配应用。";
 "Added %d photos. Tap “Choose App” under each one." = "已添加 %d 张照片。请点每张下方的“选择应用”。";
+"Pick a jailbreak theme (.deb), a folder, or images named by Bundle ID (for example com.tencent.xin.png); icons are matched to your Home Screen apps automatically. Photos need an app assigned to each one." = "可选择越狱主题包（.deb）、文件夹，或以 Bundle ID 命名的图片（例如 com.tencent.xin.png），会自动匹配桌面上的应用。照片需要逐个指定应用。";
+"Which theme in this package?" = "要使用包内的哪个主题？";
+"%@ (%d icons)" = "%@（%d 个图标）";
+"Theme “%@”: %d of %d icons match apps on your Home Screen." = "主题“%@”：%d / %d 个图标匹配到桌面上的应用。";
+"This file is not a .deb package." = "此文件不是 .deb 安装包。";
+"The package has no data archive." = "安装包中没有数据内容。";
+"Unsupported package compression: %@" = "不支持的安装包压缩格式：%@";
+"The package is damaged or incomplete." = "安装包已损坏或不完整。";
