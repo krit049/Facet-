@@ -325,3 +325,17 @@
 "The package has no data archive." = "The package has no data archive.";
 "Unsupported package compression: %@" = "Unsupported package compression: %@";
 "The package is damaged or incomplete." = "The package is damaged or incomplete.";
+"Theme Repos" = "Theme Repos";
+"Repos" = "Repos";
+"Add Repo" = "Add Repo";
+"Add" = "Add";
+"Themes" = "Themes";
+"Paid" = "Paid";
+"Search themes" = "Search themes";
+"%d themes" = "%d themes";
+"Add any Cydia / Sileo repo. Only packages in a Themes section are listed, and only their app icons are used. Paid packages cannot be downloaded here." = "Add any Cydia / Sileo repo. Only packages in a Themes section are listed, and only their app icons are used. Paid packages cannot be downloaded here.";
+"That does not look like a repo link." = "That does not look like a repo link.";
+"No package list found at this repo." = "No package list found at this repo.";
+"Invalid download link." = "Invalid download link.";
+"Download failed (HTTP %d)." = "Download failed (HTTP %d).";
+"%@ has no app icons (IconBundles)." = "%@ has no app icons (IconBundles).";

@@ -14,6 +14,7 @@ struct IconThemeTool: View {
     @EnvironmentObject private var app: AppModel
     @State private var showEditor = false
     @State private var showThemeSheet = false
+    @State private var showRepos = false
     @State private var confirmRestoreAll = false
 
     var body: some View {
@@ -29,6 +30,12 @@ struct IconThemeTool: View {
                     showThemeSheet = true
                 } label: {
                     Label(L("Apply Icon Theme"), systemImage: "square.grid.3x3.square")
+                }
+                .disabled(model.busy)
+                Button {
+                    showRepos = true
+                } label: {
+                    Label(L("Theme Repos"), systemImage: "shippingbox")
                 }
                 .disabled(model.busy)
             } footer: {
@@ -86,28 +93,8 @@ struct IconThemeTool: View {
                 Task { await model.applyTheme(items, hideOriginal: hideOriginal) }
             }
         }
-        .overlay { if model.busy { BusyOverlay(title: model.busyTitle, log: model.log) } }
-        .animation(.easeInOut(duration: 0.18), value: model.busy)
-        .alert(Brand.name, isPresented: Binding(
-            get: { model.alertMessage != nil },
-            set: { if !$0 { model.alertMessage = nil; model.offerRespring = false } }
-        )) {
-            if model.offerRespring {
-                Button(L("Refresh SpringBoard")) {
-                    model.alertMessage = nil
-                    model.offerRespring = false
-                    app.respring()
-                }
-                Button(L("Later"), role: .cancel) {
-                    model.alertMessage = nil
-                    model.offerRespring = false
-                }
-            } else {
-                Button(L("OK")) { model.alertMessage = nil }
-            }
-        } message: {
-            Text(model.alertMessage ?? "")
-        }
+        .modifier(IconThemeStatus(active: !showRepos))
+        .navigationDestination(isPresented: $showRepos) { ThemeRepoView() }
         .background(
             Color.clear.alert(L("Restore all custom icons?"), isPresented: $confirmRestoreAll) {
                 Button(L("Restore"), role: .destructive) {
@@ -435,8 +422,15 @@ private struct DraftRef: Identifiable {
 
 /// Loads a whole icon pack (a folder or many image files named by Bundle ID,
 /// e.g. `com.tencent.xin.png`) or many photos, then applies them in one pass.
+struct PreloadedDeb: Identifiable {
+    let id = UUID()
+    let name: String
+    let data: Data
+}
+
 private struct IconThemeBatchSheet: View {
     let homeApps: [HomeScreenApp]
+    var preloadedDeb: PreloadedDeb? = nil
     let onApply: ([IconThemeStore.BatchItem], Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -546,6 +540,15 @@ private struct IconThemeBatchSheet: View {
                 }
                 Button(L("Cancel"), role: .cancel) { packageThemes = [:] }
             }
+            .task {
+                guard let deb = preloadedDeb, drafts.isEmpty else { return }
+                loading = true
+                let result = await Task.detached(priority: .userInitiated) {
+                    Result { try ThemePackage.icons(fromDeb: deb.data) }
+                }.value
+                loading = false
+                handlePackageResult(result, name: deb.name)
+            }
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
                           maxSelectionCount: nil, matching: .images)
             .onChange(of: photoItems) { items in
@@ -624,6 +627,23 @@ private struct IconThemeBatchSheet: View {
                     packageThemes = byTheme
                     showThemeChoice = true
                 }
+            }
+        }
+    }
+
+    private func handlePackageResult(_ result: Result<[ThemePackage.Icon], Error>, name: String) {
+        switch result {
+        case .failure(let error):
+            note = "\(name): \(error.localizedDescription)"
+        case .success(let icons) where icons.isEmpty:
+            note = String(format: L("%@ has no app icons (IconBundles)."), name)
+        case .success(let icons):
+            let byTheme = Dictionary(grouping: icons, by: \.theme)
+            if byTheme.count == 1 {
+                addPackageIcons(icons)
+            } else {
+                packageThemes = byTheme
+                showThemeChoice = true
             }
         }
     }
@@ -770,5 +790,188 @@ private struct IconThemeBatchSheet: View {
 
     private static func shortName(_ displayName: String) -> String {
         displayName.components(separatedBy: " · ").last ?? displayName
+    }
+}
+
+/// Busy overlay plus the result alert (with "Refresh SpringBoard") for icon work.
+private struct IconThemeStatus: ViewModifier {
+    /// Only the visible screen presents, so a pushed screen and the one under it never both show the alert.
+    var active = true
+    @EnvironmentObject private var model: IconThemeModel
+    @EnvironmentObject private var app: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { if active && model.busy { BusyOverlay(title: model.busyTitle, log: model.log) } }
+            .animation(.easeInOut(duration: 0.18), value: model.busy)
+            .alert(Brand.name, isPresented: Binding(
+            get: { active && model.alertMessage != nil },
+            set: { if !$0 { model.alertMessage = nil; model.offerRespring = false } }
+        )) {
+            if model.offerRespring {
+                Button(L("Refresh SpringBoard")) {
+                    model.alertMessage = nil
+                    model.offerRespring = false
+                    app.respring()
+                }
+                Button(L("Later"), role: .cancel) {
+                    model.alertMessage = nil
+                    model.offerRespring = false
+                }
+            } else {
+                Button(L("OK")) { model.alertMessage = nil }
+            }
+        } message: {
+            Text(model.alertMessage ?? "")
+        }
+    }
+}
+
+// MARK: - Theme Repos
+
+struct ThemeRepoView: View {
+    @EnvironmentObject private var iconModel: IconThemeModel
+    @StateObject private var repoModel = ThemeRepoModel()
+    @State private var showAdd = false
+    @State private var newRepo = ""
+    @State private var query = ""
+    @State private var downloading: String?
+    @State private var preloaded: PreloadedDeb?
+    @State private var message: String?
+
+    private var filtered: [ThemeRepoPackage] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return repoModel.packages }
+        return repoModel.packages.filter {
+            $0.name.localizedCaseInsensitiveContains(q) ||
+            $0.author.localizedCaseInsensitiveContains(q) ||
+            $0.package.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(repoModel.repos, id: \.self) { url in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(url).font(.subheadline.monospaced()).lineLimit(1)
+                        if let err = repoModel.errors[url] {
+                            Text(err).font(.caption).foregroundStyle(.red)
+                        } else {
+                            let count = repoModel.packages.filter { $0.repoURL == url }.count
+                            Text(String(format: L("%d themes"), count))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { idx in idx.map { repoModel.repos[$0] }.forEach(repoModel.remove) }
+                Button {
+                    newRepo = ""
+                    showAdd = true
+                } label: {
+                    Label(L("Add Repo"), systemImage: "plus")
+                }
+            } header: {
+                Text(L("Repos"))
+            } footer: {
+                Text(L("Add any Cydia / Sileo repo. Only packages in a Themes section are listed, and only their app icons are used. Paid packages cannot be downloaded here."))
+            }
+
+            if !filtered.isEmpty {
+                Section(L("Themes")) {
+                    ForEach(filtered) { pkg in
+                        Button {
+                            download(pkg)
+                        } label: {
+                            HStack(spacing: 12) {
+                                RepoIcon(url: pkg.iconURL)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(pkg.name).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                                    Text([pkg.author, pkg.version, pkg.repoName].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    if !pkg.summary.isEmpty {
+                                        Text(pkg.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 6)
+                                if downloading == pkg.id {
+                                    ProgressView()
+                                } else if pkg.paid {
+                                    Text(L("Paid")).font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                } else {
+                                    Image(systemName: "arrow.down.circle").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                        .disabled(pkg.paid || downloading != nil || iconModel.busy)
+                    }
+                }
+            } else if repoModel.refreshing {
+                Section { HStack { Spacer(); ProgressView(); Spacer() } }
+            }
+        }
+        .searchable(text: $query, prompt: L("Search themes"))
+        .refreshable { await repoModel.refresh() }
+        .navigationTitle(L("Theme Repos"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if repoModel.packages.isEmpty && !repoModel.repos.isEmpty { await repoModel.refresh() }
+            if iconModel.homeApps.isEmpty { await iconModel.refreshApps() }
+        }
+        .alert(L("Add Repo"), isPresented: $showAdd) {
+            TextField("https://repo.example.com", text: $newRepo)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button(L("Add")) {
+                if !repoModel.add(newRepo) { message = L("That does not look like a repo link.") }
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        }
+        .alert(Brand.name, isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button(L("OK")) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+        .sheet(item: $preloaded) { deb in
+            IconThemeBatchSheet(homeApps: iconModel.homeApps, preloadedDeb: deb) { items, hideOriginal in
+                Task { await iconModel.applyTheme(items, hideOriginal: hideOriginal) }
+            }
+        }
+        .modifier(IconThemeStatus())
+    }
+
+    private func download(_ pkg: ThemeRepoPackage) {
+        downloading = pkg.id
+        Task {
+            do {
+                let data = try await ThemeRepoStore.download(pkg)
+                downloading = nil
+                preloaded = PreloadedDeb(name: pkg.name, data: data)
+            } catch {
+                downloading = nil
+                message = "\(pkg.name): \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+private struct RepoIcon: View {
+    let url: URL?
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: "paintpalette").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 44, height: 44)
+        .background(Color(uiColor: .secondarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 }

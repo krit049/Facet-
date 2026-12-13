@@ -770,7 +770,7 @@ enum ThemePackage {
 
     // MARK: gzip / Compression
 
-    private static func gunzip(_ gz: Data) throws -> Data {
+    static func gunzip(_ gz: Data) throws -> Data {
         let b = [UInt8](gz)
         guard b.count > 18, b[0] == 0x1f, b[1] == 0x8b, b[2] == 8 else { throw PackageError.corrupt }
         let flags = b[3]
@@ -787,7 +787,7 @@ enum ThemePackage {
         return try decompress(Data(b[p..<(b.count - 8)]), algorithm: COMPRESSION_ZLIB)
     }
 
-    private static func decompress(_ input: Data, algorithm: compression_algorithm) throws -> Data {
+    static func decompress(_ input: Data, algorithm: compression_algorithm) throws -> Data {
         let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
         defer { stream.deallocate() }
         guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, algorithm) == COMPRESSION_STATUS_OK else {
@@ -848,5 +848,229 @@ enum ThemePackage {
             }
             pos = start + ((size + 511) / 512) * 512
         }
+    }
+}
+
+// MARK: - Theme repos (Cydia / Sileo APT repos, themes only)
+
+struct ThemeRepoPackage: Identifiable, Hashable {
+    let repoURL: String
+    let repoName: String
+    let package: String
+    let name: String
+    let version: String
+    let section: String
+    let filename: String
+    let summary: String
+    let author: String
+    let iconURL: URL?
+    let paid: Bool
+
+    var id: String { repoURL + "#" + package }
+
+    var downloadURL: URL? {
+        if filename.hasPrefix("http://") || filename.hasPrefix("https://") { return URL(string: filename) }
+        var path = filename
+        while path.hasPrefix("./") { path.removeFirst(2) }
+        if path.hasPrefix("/") { path.removeFirst() }
+        return URL(string: repoURL + "/" + path)
+    }
+}
+
+enum ThemeRepoStore {
+    private static let defaultsKey = "facet.themeRepos"
+
+    static func loadRepoURLs() -> [String] {
+        UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []
+    }
+
+    static func saveRepoURLs(_ urls: [String]) {
+        UserDefaults.standard.set(urls, forKey: defaultsKey)
+    }
+
+    /// Accepts "repo.example.com", "https://repo.example.com/", etc.
+    static func normalize(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !s.contains(" ") else { return nil }
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "https://" + s
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        guard let url = URL(string: s), url.host != nil else { return nil }
+        return s
+    }
+
+    static func request(_ url: URL) -> URLRequest {
+        var r = URLRequest(url: url, timeoutInterval: 30)
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let firmware = "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        r.setValue("Sileo/2.5 CoreFoundation/1971 Darwin/23.0.0", forHTTPHeaderField: "User-Agent")
+        r.setValue(firmware, forHTTPHeaderField: "X-Firmware")
+        r.setValue(machine(), forHTTPHeaderField: "X-Machine")
+        return r
+    }
+
+    private static func machine() -> String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+
+    private static func fetch(_ url: URL) async -> Data? {
+        guard let (data, response) = try? await URLSession.shared.data(for: request(url)),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              !data.isEmpty else { return nil }
+        return data
+    }
+
+    /// Theme packages from one repo (flat repos and the usual `dists/stable/main` layouts).
+    static func themes(in repoURL: String) async throws -> [ThemeRepoPackage] {
+        let dirs = ["", "/dists/stable/main/binary-iphoneos-arm64", "/dists/stable/main/binary-iphoneos-arm",
+                    "/dists/iphoneos-arm64/main/binary-iphoneos-arm64"]
+        var index: String?
+        search: for dir in dirs {
+            for (file, algo) in [("Packages.xz", "xz"), ("Packages.gz", "gz"), ("Packages", "")] {
+                guard let url = URL(string: repoURL + dir + "/" + file),
+                      let raw = await fetch(url) else { continue }
+                let data: Data?
+                switch algo {
+                case "xz": data = try? ThemePackage.decompress(raw, algorithm: COMPRESSION_LZMA)
+                case "gz": data = try? ThemePackage.gunzip(raw)
+                default: data = raw
+                }
+                // Some servers answer every path with an HTML page; require a real index.
+                if let data, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+                   text.contains("Package:") {
+                    index = text
+                    break search
+                }
+            }
+        }
+        guard let index else {
+            throw IconThemeError.io(L("No package list found at this repo."))
+        }
+        let repoName = await name(of: repoURL)
+        return parse(index, repoURL: repoURL, repoName: repoName)
+    }
+
+    private static func name(of repoURL: String) async -> String {
+        for path in ["/Release", "/dists/stable/Release"] {
+            if let url = URL(string: repoURL + path), let data = await fetch(url),
+               let text = String(data: data, encoding: .utf8) {
+                let fields = stanzaFields(text)
+                if let n = fields["label"] ?? fields["origin"], !n.isEmpty { return n }
+            }
+        }
+        return URL(string: repoURL)?.host ?? repoURL
+    }
+
+    static func parse(_ text: String, repoURL: String, repoName: String) -> [ThemeRepoPackage] {
+        var latest: [String: ThemeRepoPackage] = [:]
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        for stanza in normalized.components(separatedBy: "\n\n") {
+            let f = stanzaFields(stanza)
+            guard let package = f["package"], let filename = f["filename"],
+                  let section = f["section"], section.lowercased().contains("theme") else { continue }
+            let tags = (f["tag"] ?? "").lowercased()
+            let item = ThemeRepoPackage(
+                repoURL: repoURL,
+                repoName: repoName,
+                package: package,
+                name: f["name"] ?? package,
+                version: f["version"] ?? "",
+                section: section,
+                filename: filename,
+                summary: (f["description"] ?? "").components(separatedBy: "\n").first ?? "",
+                author: (f["author"] ?? f["maintainer"] ?? "")
+                    .components(separatedBy: "<").first?
+                    .trimmingCharacters(in: .whitespaces) ?? "",
+                iconURL: f["icon"].flatMap { URL(string: $0) }.flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil },
+                paid: tags.contains("cydia::commercial")
+            )
+            if let old = latest[package],
+               old.version.compare(item.version, options: .numeric) != .orderedAscending { continue }
+            latest[package] = item
+        }
+        return latest.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// "Key: value" lines with indented continuation lines; keys lowercased.
+    private static func stanzaFields(_ stanza: String) -> [String: String] {
+        var fields: [String: String] = [:]
+        var lastKey: String?
+        for line in stanza.components(separatedBy: "\n") {
+            if line.hasPrefix(" ") || line.hasPrefix("\t") {
+                if let k = lastKey { fields[k, default: ""] += "\n" + line.trimmingCharacters(in: .whitespaces) }
+                continue
+            }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            fields[key] = value
+            lastKey = key
+        }
+        return fields
+    }
+
+    static func download(_ package: ThemeRepoPackage) async throws -> Data {
+        guard let url = package.downloadURL else { throw IconThemeError.io(L("Invalid download link.")) }
+        let (data, response) = try await URLSession.shared.data(for: request(url))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw IconThemeError.io(String(format: L("Download failed (HTTP %d)."), code))
+        }
+        return data
+    }
+}
+
+@MainActor
+final class ThemeRepoModel: ObservableObject {
+    @Published var repos: [String] = ThemeRepoStore.loadRepoURLs()
+    @Published var packages: [ThemeRepoPackage] = []
+    @Published var errors: [String: String] = [:]
+    @Published var refreshing = false
+
+    func add(_ raw: String) -> Bool {
+        guard let url = ThemeRepoStore.normalize(raw) else { return false }
+        if !repos.contains(url) {
+            repos.append(url)
+            ThemeRepoStore.saveRepoURLs(repos)
+        }
+        Task { await refresh() }
+        return true
+    }
+
+    func remove(_ url: String) {
+        repos.removeAll { $0 == url }
+        ThemeRepoStore.saveRepoURLs(repos)
+        packages.removeAll { $0.repoURL == url }
+        errors[url] = nil
+    }
+
+    func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        let urls = repos
+        var all: [ThemeRepoPackage] = []
+        var errs: [String: String] = [:]
+        await withTaskGroup(of: (String, Result<[ThemeRepoPackage], Error>).self) { group in
+            for url in urls {
+                group.addTask {
+                    do { return (url, .success(try await ThemeRepoStore.themes(in: url))) }
+                    catch { return (url, .failure(error)) }
+                }
+            }
+            for await (url, result) in group {
+                switch result {
+                case .success(let list): all += list
+                case .failure(let error): errs[url] = error.localizedDescription
+                }
+            }
+        }
+        packages = all.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        errors = errs
+        refreshing = false
     }
 }

@@ -325,3 +325,17 @@
 "The package has no data archive." = "安装包中没有数据内容。";
 "Unsupported package compression: %@" = "不支持的安装包压缩格式：%@";
 "The package is damaged or incomplete." = "安装包已损坏或不完整。";
+"Theme Repos" = "主题源";
+"Repos" = "软件源";
+"Add Repo" = "添加源";
+"Add" = "添加";
+"Themes" = "主题";
+"Paid" = "付费";
+"Search themes" = "搜索主题";
+"%d themes" = "%d 个主题";
+"Add any Cydia / Sileo repo. Only packages in a Themes section are listed, and only their app icons are used. Paid packages cannot be downloaded here." = "可添加任意 Cydia / Sileo 源。只列出“主题”分类的软件包，并且只使用其中的应用图标。付费软件包无法在此下载。";
+"That does not look like a repo link." = "这看起来不是有效的源地址。";
+"No package list found at this repo." = "此源中没有找到软件包列表。";
+"Invalid download link." = "下载链接无效。";
+"Download failed (HTTP %d)." = "下载失败（HTTP %d）。";
+"%@ has no app icons (IconBundles)." = "%@ 中没有应用图标（IconBundles）。";

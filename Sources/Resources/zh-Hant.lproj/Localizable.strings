@@ -325,3 +325,17 @@
 "The package has no data archive." = "套件中沒有資料內容。";
 "Unsupported package compression: %@" = "不支援的套件壓縮格式：%@";
 "The package is damaged or incomplete." = "套件已損壞或不完整。";
+"Theme Repos" = "主題來源";
+"Repos" = "來源";
+"Add Repo" = "新增來源";
+"Add" = "新增";
+"Themes" = "主題";
+"Paid" = "付費";
+"Search themes" = "搜尋主題";
+"%d themes" = "%d 個主題";
+"Add any Cydia / Sileo repo. Only packages in a Themes section are listed, and only their app icons are used. Paid packages cannot be downloaded here." = "可新增任意 Cydia / Sileo 來源。只列出「主題」分類的套件，並且只使用其中的 App 圖示。付費套件無法在此下載。";
+"That does not look like a repo link." = "這看起來不是有效的來源網址。";
+"No package list found at this repo." = "此來源中沒有找到套件列表。";
+"Invalid download link." = "下載連結無效。";
+"Download failed (HTTP %d)." = "下載失敗（HTTP %d）。";
+"%@ has no app icons (IconBundles)." = "%@ 中沒有 App 圖示（IconBundles）。";

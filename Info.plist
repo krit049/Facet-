@@ -47,5 +47,10 @@
 	<false/>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose an image to use as your Wallet card artwork.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 </dict>
 </plist>
