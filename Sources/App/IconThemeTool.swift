@@ -7,11 +7,13 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct IconThemeTool: View {
     @EnvironmentObject private var model: IconThemeModel
     @EnvironmentObject private var app: AppModel
     @State private var showEditor = false
+    @State private var showThemeSheet = false
     @State private var confirmRestoreAll = false
 
     var body: some View {
@@ -23,6 +25,14 @@ struct IconThemeTool: View {
                     Label(L("Add Custom Icon"), systemImage: "plus.app")
                 }
                 .disabled(model.busy)
+                Button {
+                    showThemeSheet = true
+                } label: {
+                    Label(L("Apply Icon Theme"), systemImage: "square.grid.3x3.square")
+                }
+                .disabled(model.busy)
+            } footer: {
+                Text(L("Apply Icon Theme replaces many app icons at once, then needs only one SpringBoard refresh."))
             }
 
             if !model.records.isEmpty {
@@ -69,6 +79,11 @@ struct IconThemeTool: View {
         .sheet(isPresented: $showEditor) {
             IconThemeEditorSheet(homeApps: model.homeApps) { bundleID, title, png, hideOriginal in
                 Task { await model.apply(bundleID: bundleID, title: title, iconPNG: png, hideOriginal: hideOriginal) }
+            }
+        }
+        .sheet(isPresented: $showThemeSheet) {
+            IconThemeBatchSheet(homeApps: model.homeApps) { items, hideOriginal in
+                Task { await model.applyTheme(items, hideOriginal: hideOriginal) }
             }
         }
         .overlay { if model.busy { BusyOverlay(title: model.busyTitle, log: model.log) } }
@@ -401,5 +416,270 @@ private struct HomeScreenAppPickerSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Apply Icon Theme (many icons at once)
+
+private struct BatchIconDraft: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    var bundleID: String
+    var title: String
+    let sourceName: String
+}
+
+private struct DraftRef: Identifiable {
+    let id: UUID
+}
+
+/// Loads a whole icon pack (a folder or many image files named by Bundle ID,
+/// e.g. `com.tencent.xin.png`) or many photos, then applies them in one pass.
+private struct IconThemeBatchSheet: View {
+    let homeApps: [HomeScreenApp]
+    let onApply: ([IconThemeStore.BatchItem], Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var drafts: [BatchIconDraft] = []
+    @State private var hideOriginal = true
+    @State private var showImporter = false
+    @State private var showPhotoPicker = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var picking: DraftRef?
+    @State private var loading = false
+    @State private var rendering = false
+    @State private var note: String?
+
+    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "webp", "gif", "bmp", "tif", "tiff"]
+    private static let iconSize = CGSize(width: 256, height: 256)
+
+    private var readyCount: Int { drafts.filter { !$0.bundleID.isEmpty }.count }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label(L("Import Icon Pack from Files"), systemImage: "folder")
+                    }
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label(L("Choose Several Photos"), systemImage: "photo.stack")
+                    }
+                } footer: {
+                    Text(L("Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one."))
+                }
+
+                if let note {
+                    Section { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                }
+
+                if !drafts.isEmpty {
+                    Section {
+                        ForEach($drafts) { $draft in
+                            HStack(spacing: 12) {
+                                Image(uiImage: draft.image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 44, height: 44)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    TextField(L("Display Name"), text: $draft.title)
+                                        .font(.body.weight(.medium))
+                                    Button {
+                                        picking = DraftRef(id: draft.id)
+                                    } label: {
+                                        Text(draft.bundleID.isEmpty ? L("Choose App") : draft.bundleID)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(draft.bundleID.isEmpty ? Color.orange : Color.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .onDelete { drafts.remove(atOffsets: $0) }
+                    } header: {
+                        Text(String(format: L("Icons (%d ready of %d)"), readyCount, drafts.count))
+                    } footer: {
+                        Text(L("Icons without an app are skipped. Swipe left to remove one."))
+                    }
+                }
+
+                Section {
+                    Toggle(L("Auto-hide original app & replace in place"), isOn: $hideOriginal)
+                }
+            }
+            .overlay { if loading || rendering { ProgressView() } }
+            .navigationTitle(L("Apply Icon Theme"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(L("Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(String(format: L("Apply All (%d)"), readyCount)) { applyAll() }
+                        .fontWeight(.semibold)
+                        .disabled(readyCount == 0 || rendering || loading)
+                }
+            }
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [.folder, .image],
+                          allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result { importFiles(urls) }
+            }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
+                          maxSelectionCount: nil, matching: .images)
+            .onChange(of: photoItems) { items in
+                guard !items.isEmpty else { return }
+                importPhotos(items)
+                photoItems = []
+            }
+            .sheet(item: $picking) { ref in
+                HomeScreenAppPickerSheet(apps: homeApps) { app in
+                    assign(app, to: ref.id)
+                }
+            }
+        }
+    }
+
+    // MARK: Loading
+
+    private func importFiles(_ urls: [URL]) {
+        loading = true
+        let apps = homeApps
+        Task {
+            let loaded: [(String, UIImage)] = await Task.detached(priority: .userInitiated) {
+                var out: [(String, UIImage)] = []
+                for url in urls {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    for file in Self.imageFiles(at: url) {
+                        guard let data = try? Data(contentsOf: file),
+                              let image = UIImage(data: data) else { continue }
+                        out.append((file.deletingPathExtension().lastPathComponent,
+                                    Skins.normalize(image, maxDimension: 512)))
+                    }
+                }
+                return out
+            }.value
+            var matched = 0
+            var seenThisImport = Set<String>()
+            for (name, image) in loaded {
+                guard let match = Self.match(fileStem: name, apps: apps) else {
+                    drafts.append(BatchIconDraft(image: image, bundleID: "", title: name, sourceName: name))
+                    continue
+                }
+                let draft = BatchIconDraft(image: image, bundleID: match.bundleID,
+                                           title: match.title, sourceName: name)
+                if let i = drafts.firstIndex(where: { $0.bundleID == match.bundleID }) {
+                    // Same app twice in one pack (e.g. @2x and @3x): keep the larger image.
+                    // An icon from an earlier import is replaced by the new one.
+                    if !seenThisImport.contains(match.bundleID) || image.size.width > drafts[i].image.size.width {
+                        drafts[i] = draft
+                    }
+                } else {
+                    drafts.append(draft)
+                }
+                if seenThisImport.insert(match.bundleID).inserted { matched += 1 }
+            }
+            loading = false
+            note = loaded.isEmpty
+                ? L("No images were found in what you picked.")
+                : String(format: L("Loaded %d images, %d matched to an app automatically."), loaded.count, matched)
+        }
+    }
+
+    private func importPhotos(_ items: [PhotosPickerItem]) {
+        loading = true
+        Task {
+            var added = 0
+            for item in items {
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data) else { continue }
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    Skins.normalize(image, maxDimension: 512)
+                }.value
+                drafts.append(BatchIconDraft(image: prepared, bundleID: "", title: "", sourceName: ""))
+                added += 1
+            }
+            loading = false
+            note = String(format: L("Added %d photos. Tap “Choose App” under each one."), added)
+        }
+    }
+
+    private func assign(_ app: HomeScreenApp, to id: UUID) {
+        // One icon per app: clear the app from any other row first.
+        for i in drafts.indices where drafts[i].bundleID == app.bundleID && drafts[i].id != id {
+            drafts[i].bundleID = ""
+        }
+        guard let i = drafts.firstIndex(where: { $0.id == id }) else { return }
+        drafts[i].bundleID = app.bundleID
+        if drafts[i].title.isEmpty || drafts[i].title == drafts[i].sourceName {
+            drafts[i].title = Self.shortName(app.displayName)
+        }
+    }
+
+    private func applyAll() {
+        rendering = true
+        let ready = drafts.filter { !$0.bundleID.isEmpty }
+        let hide = hideOriginal
+        Task {
+            let items: [IconThemeStore.BatchItem] = await Task.detached(priority: .userInitiated) {
+                ready.compactMap { (d: BatchIconDraft) -> IconThemeStore.BatchItem? in
+                    guard let png = Skins.png(from: d.image, size: Self.iconSize) else { return nil }
+                    let title = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return IconThemeStore.BatchItem(
+                        bundleID: d.bundleID,
+                        title: title.isEmpty ? Self.shortName(IconThemeStore.friendlyName(for: d.bundleID)) : title,
+                        iconPNG: png)
+                }
+            }.value
+            rendering = false
+            onApply(items, hide)
+            dismiss()
+        }
+    }
+
+    // MARK: Matching helpers
+
+    private static func imageFiles(at url: URL) -> [URL] {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
+        if !isDir.boolValue {
+            return imageExtensions.contains(url.pathExtension.lowercased()) ? [url] : []
+        }
+        var files: [URL] = []
+        if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil,
+                                                  options: [.skipsHiddenFiles]) {
+            for case let f as URL in e where imageExtensions.contains(f.pathExtension.lowercased()) {
+                files.append(f)
+            }
+        }
+        return files.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private static func match(fileStem: String, apps: [HomeScreenApp]) -> (bundleID: String, title: String)? {
+        var stem = fileStem.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["@3x", "@2x", "-large", "_large", "-Large", "_Large"] where stem.hasSuffix(suffix) {
+            stem.removeLast(suffix.count)
+        }
+        if let app = apps.first(where: { $0.bundleID.caseInsensitiveCompare(stem) == .orderedSame }) {
+            return (app.bundleID, shortName(app.displayName))
+        }
+        // Apps already in the App Library are not on the Home Screen list; accept any reverse-DNS name.
+        let parts = stem.split(separator: ".")
+        if parts.count >= 2, !stem.contains(" "), !stem.contains("/") {
+            return (stem, shortName(IconThemeStore.friendlyName(for: stem)))
+        }
+        return nil
+    }
+
+    private static func shortName(_ displayName: String) -> String {
+        displayName.components(separatedBy: " · ").last ?? displayName
     }
 }

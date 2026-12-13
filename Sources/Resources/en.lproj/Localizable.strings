@@ -301,3 +301,20 @@
 "Clears all badges or a single app's badge, then refreshes SpringBoard." = "Clears all badges or a single app's badge, then refreshes SpringBoard.";
 "Leave empty to clear all apps." = "Leave empty to clear all apps.";
 "Clear badge for ${app} and respring" = "Clear badge for ${app} and respring";
+
+/* Icon theme (batch) */
+"Apply Icon Theme" = "Apply Icon Theme";
+"Apply Icon Theme replaces many app icons at once, then needs only one SpringBoard refresh." = "Apply Icon Theme replaces many app icons at once, then needs only one SpringBoard refresh.";
+"Applying icon theme…" = "Applying icon theme…";
+"Applied %d icons. Refresh SpringBoard to see them on your Home Screen." = "Applied %d icons. Refresh SpringBoard to see them on your Home Screen.";
+"Applied %d icons, %d failed: %@" = "Applied %d icons, %d failed: %@";
+"Import Icon Pack from Files" = "Import Icon Pack from Files";
+"Choose Several Photos" = "Choose Several Photos";
+"Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one." = "Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one.";
+"Choose App" = "Choose App";
+"Icons (%d ready of %d)" = "Icons (%d ready of %d)";
+"Icons without an app are skipped. Swipe left to remove one." = "Icons without an app are skipped. Swipe left to remove one.";
+"Apply All (%d)" = "Apply All (%d)";
+"No images were found in what you picked." = "No images were found in what you picked.";
+"Loaded %d images, %d matched to an app automatically." = "Loaded %d images, %d matched to an app automatically.";
+"Added %d photos. Tap “Choose App” under each one." = "Added %d photos. Tap “Choose App” under each one.";

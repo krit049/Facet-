@@ -301,3 +301,20 @@
 "Clears all badges or a single app's badge, then refreshes SpringBoard." = "清除全部或指定单个应用的红点角标，并自动刷新 SpringBoard。";
 "Leave empty to clear all apps." = "留空则清除全部应用。";
 "Clear badge for ${app} and respring" = "清除 ${app} 的红点角标并注销";
+
+/* Icon theme (batch) */
+"Apply Icon Theme" = "应用图标主题";
+"Apply Icon Theme replaces many app icons at once, then needs only one SpringBoard refresh." = "「应用图标主题」可一次替换多个应用图标，只需刷新一次 SpringBoard。";
+"Applying icon theme…" = "正在应用图标主题…";
+"Applied %d icons. Refresh SpringBoard to see them on your Home Screen." = "已应用 %d 个图标。刷新 SpringBoard 后即可在桌面看到。";
+"Applied %d icons, %d failed: %@" = "已应用 %d 个图标，%d 个失败：%@";
+"Import Icon Pack from Files" = "从“文件”导入图标包";
+"Choose Several Photos" = "选择多张照片";
+"Pick a folder or several images named by Bundle ID (for example com.tencent.xin.png); they are matched to apps automatically. Photos need an app assigned to each one." = "选择文件夹或多张以 Bundle ID 命名的图片（例如 com.tencent.xin.png），会自动匹配到对应应用。照片需要逐个指定应用。";
+"Choose App" = "选择应用";
+"Icons (%d ready of %d)" = "图标（%d / %d 已就绪）";
+"Icons without an app are skipped. Swipe left to remove one." = "未指定应用的图标会被跳过。左滑可移除。";
+"Apply All (%d)" = "全部应用（%d）";
+"No images were found in what you picked." = "所选内容中没有找到图片。";
+"Loaded %d images, %d matched to an app automatically." = "已载入 %d 张图片，其中 %d 张已自动匹配应用。";
+"Added %d photos. Tap “Choose App” under each one." = "已添加 %d 张照片。请点每张下方的“选择应用”。";

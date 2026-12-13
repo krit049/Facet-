@@ -240,6 +240,43 @@ final class IconThemeStore {
         return record
     }
 
+    // MARK: - Apply Theme (Batch)
+
+    struct BatchItem: Sendable {
+        let bundleID: String
+        let title: String
+        let iconPNG: Data
+    }
+
+    struct BatchResult: Sendable {
+        var applied: [String] = []
+        var failed: [Failure] = []
+
+        struct Failure: Sendable {
+            let bundleID: String
+            let message: String
+        }
+    }
+
+    /// Applies many icons in one go. Each item runs through the same path as a
+    /// single apply; one failure is logged and skipped instead of aborting the rest.
+    func applyBatch(_ items: [BatchItem], hideOriginal: Bool,
+                    log: (String) -> Void) -> BatchResult {
+        var result = BatchResult()
+        for (index, item) in items.enumerated() {
+            log("[\(index + 1)/\(items.count)] \(item.bundleID)")
+            do {
+                _ = try apply(bundleID: item.bundleID, title: item.title,
+                              iconPNG: item.iconPNG, hideOriginal: hideOriginal, log: log)
+                result.applied.append(item.bundleID)
+            } catch {
+                log("❌ \(item.bundleID): \(error.localizedDescription)")
+                result.failed.append(.init(bundleID: item.bundleID, message: error.localizedDescription))
+            }
+        }
+        return result
+    }
+
     // MARK: - Restore Single / All
 
     func restore(_ record: ThemedIconRecord, log: (String) -> Void) throws {
@@ -571,6 +608,30 @@ final class IconThemeModel: ObservableObject {
         case .failure(let error):
             offerRespring = false
             alertMessage = L("Failed: ") + error.localizedDescription
+        }
+    }
+
+    func applyTheme(_ items: [IconThemeStore.BatchItem], hideOriginal: Bool) async {
+        guard !busy, !items.isEmpty else { return }
+        busy = true
+        busyTitle = L("Applying icon theme…")
+        log = []
+        let collector = LineCollector(tag: "icons")
+        let result = await Task.detached(priority: .userInitiated) {
+            IconThemeStore.shared.applyBatch(items, hideOriginal: hideOriginal,
+                                             log: { collector.add($0) })
+        }.value
+        busy = false
+        log = collector.snapshot
+        records = IconThemeStore.shared.loadRecords()
+        offerRespring = !result.applied.isEmpty
+        if result.failed.isEmpty {
+            alertMessage = String(format: L("Applied %d icons. Refresh SpringBoard to see them on your Home Screen."),
+                                  result.applied.count)
+        } else {
+            let names = result.failed.map(\.bundleID).joined(separator: ", ")
+            alertMessage = String(format: L("Applied %d icons, %d failed: %@"),
+                                  result.applied.count, result.failed.count, names)
         }
     }
 
